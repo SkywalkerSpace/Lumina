@@ -283,7 +283,8 @@ namespace logging {
       << "    --version                 | print the version of sunshine"sv << std::endl
 #ifdef __APPLE__
       << "    --gamecontroller-list    | list controllers visible to Apple's GameController API"sv << std::endl
-      << "    --gamecontroller-probe   | send synthetic DualSense input reports every 100 ms"sv << std::endl
+      << "    --gamecontroller-probe [hid|dualsense] | test virtual gamepad input (default: hid)"sv << std::endl
+      << "    gamepad=ds5              | use DualSense instead of generic HID when streaming"sv << std::endl
 #endif
       << std::endl
       << "    flags"sv << std::endl

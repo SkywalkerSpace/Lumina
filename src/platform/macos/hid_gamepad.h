@@ -1,8 +1,8 @@
 /**
  * @file src/platform/macos/hid_gamepad.h
  * @brief Virtual HID gamepad via IOHIDUserDevice for macOS.
- * @details Publishes a USB DualSense-compatible gamepad for native GameController
- *          and HID clients. Requires the restricted virtual HID entitlement.
+ * @details Publishes a generic HID gamepad or a USB DualSense-compatible gamepad.
+ *          Requires the restricted virtual HID entitlement.
  */
 #pragma once
 
@@ -10,6 +10,12 @@
 #import <IOKit/hidsystem/IOHIDUserDevice.h>
 
 #include "dualsense_gamepad.h"
+#include "nx2apple_gamepad.h"
+
+typedef NS_ENUM(NSUInteger, HIDGamepadMode) {
+    HIDGamepadModeNX2Apple,
+    HIDGamepadModeDualSense,
+};
 
 typedef void (^HIDGamepadRumbleHandler)(uint8_t strong, uint8_t weak);
 
@@ -30,10 +36,9 @@ typedef void (^HIDGamepadRumbleHandler)(uint8_t strong, uint8_t weak);
  * Probes whether IOHIDUserDevice virtual gamepads can be created.
  * Returns NO when device creation is denied (e.g. missing HID entitlement).
  */
-+ (BOOL)isAvailable;
++ (BOOL)isAvailableForMode:(HIDGamepadMode)mode;
 
-- (instancetype)initWithIndex:(int)index;
-- (instancetype)initWithIndex:(int)index rumbleHandler:(HIDGamepadRumbleHandler)handler;
+- (instancetype)initWithIndex:(int)index mode:(HIDGamepadMode)mode rumbleHandler:(HIDGamepadRumbleHandler)handler;
 
 /**
  * Creates the IOHIDUserDevice and sends an initial neutral-state report.

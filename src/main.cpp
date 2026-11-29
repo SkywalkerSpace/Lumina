@@ -56,7 +56,7 @@ std::map<std::string_view, std::function<int(const char *name, int argc, char **
      return args::gamecontroller_list();
    }},
   {"gamecontroller-probe"sv, [](const char *name, int argc, char **argv) {
-     return args::gamecontroller_probe();
+     return args::gamecontroller_probe(argc, argv);
    }},
 #endif
 #ifdef _WIN32

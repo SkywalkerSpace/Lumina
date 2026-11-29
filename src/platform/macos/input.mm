@@ -18,6 +18,7 @@
 #include <mach/mach.h>
 
 // local includes
+#include "src/config.h"
 #include "src/display_device.h"
 #include "src/input.h"
 #include "src/logging.h"
@@ -63,6 +64,7 @@ namespace platf {
 
     // gamepad support: HID mode (virtual HID device) with emulation fallback
     bool hid_available {};
+    HIDGamepadMode hid_mode {HIDGamepadModeNX2Apple};
     gamepad_mode_e gamepad_modes[MAX_GAMEPADS] {};
     HIDGamepad *hid_gamepads[MAX_GAMEPADS] {};
     MacOSGamepad *emulation_gamepads[MAX_GAMEPADS] {};
@@ -367,14 +369,16 @@ const KeyCodeMap kKeyCodesMap[] = {
       // Try HID mode first if available
       if (macos_input->hid_available) {
         auto controller_id = id.clientRelativeIndex;
-        HIDGamepad *hid = [[HIDGamepad alloc] initWithIndex:i rumbleHandler:^(uint8_t strong, uint8_t weak) {
+        HIDGamepad *hid = [[HIDGamepad alloc] initWithIndex:i mode:macos_input->hid_mode rumbleHandler:^(uint8_t strong, uint8_t weak) {
           feedback_queue->raise(gamepad_feedback_msg_t::make_rumble(
             controller_id, (std::uint16_t)strong * 257, (std::uint16_t)weak * 257));
         }];
         if ([hid createDevice]) {
           macos_input->hid_gamepads[i] = hid;
           macos_input->gamepad_modes[i] = gamepad_mode_e::HID;
-          BOOST_LOG(info) << "Gamepad "sv << i << " allocated (USB DualSense-compatible HID mode)"sv;
+          BOOST_LOG(info) << "Gamepad "sv << i << " allocated ("sv
+                          << (macos_input->hid_mode == HIDGamepadModeDualSense ? "USB DualSense-compatible HID"sv : "NX2Apple HID"sv)
+                          << " mode)"sv;
           return i;
         }
         [hid release];
@@ -764,8 +768,9 @@ const KeyCodeMap kKeyCodesMap[] = {
     macos_input->mouse_down[1] = false;
     macos_input->mouse_down[2] = false;
 
-    // Probe HID virtual gamepad support (requires SIP disabled)
-    macos_input->hid_available = [HIDGamepad isAvailable];
+    // Probe the selected identity; the generic HID profile is the default.
+    macos_input->hid_mode = config::input.gamepad == "ds5" ? HIDGamepadModeDualSense : HIDGamepadModeNX2Apple;
+    macos_input->hid_available = [HIDGamepad isAvailableForMode:macos_input->hid_mode];
     if (macos_input->hid_available) {
       BOOST_LOG(info) << "IOHIDUserDevice virtual gamepad support is available"sv;
     } else {
@@ -811,18 +816,15 @@ const KeyCodeMap kKeyCodesMap[] = {
   }
 
   std::vector<supported_gamepad_t> &supported_gamepads(input_t *input) {
-    static bool initialized = false;
-    static std::vector<supported_gamepad_t> gamepads;
-
-    if (!initialized) {
-      bool hid_ok = [HIDGamepad isAvailable];
-      gamepads.push_back({"auto", true, hid_ok ? "gamepads.macos_hid" : "gamepads.macos_emulation"});
-      // The common startup probe ignores the "auto" selector. Advertise the
-      // actual HID backend too, enabled only when virtual device creation works.
-      gamepads.push_back({"ds5", hid_ok, hid_ok ? "" : "gamepads.macos_emulation"});
-      initialized = true;
-    }
-
+    static auto gamepads = [] {
+      bool hid_ok = [HIDGamepad isAvailableForMode:HIDGamepadModeNX2Apple];
+      bool ds5_ok = [HIDGamepad isAvailableForMode:HIDGamepadModeDualSense];
+      return std::vector<supported_gamepad_t> {
+        {"auto", true, hid_ok ? "gamepads.macos_hid" : "gamepads.macos_emulation"},
+        {"hid", hid_ok, hid_ok ? "" : "gamepads.macos_emulation"},
+        {"ds5", ds5_ok, ds5_ok ? "" : "gamepads.macos_emulation"},
+      };
+    }();
     return gamepads;
   }
 

@@ -120,7 +120,7 @@ static int observe(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && strcmp(argv[1], "--observe") == 0) return observe();
-        if (![HIDGamepad isAvailable]) {
+        if (![HIDGamepad isAvailableForMode:HIDGamepadModeDualSense]) {
             NSLog(@"SKIP: virtual HID device creation denied; verify the test binary's signing entitlement");
             return 77;
         }
@@ -134,7 +134,7 @@ int main(int argc, const char *argv[]) {
             return 1;
         }
         pump(0.5);
-        HIDGamepad *device = [[HIDGamepad alloc] initWithIndex:15];
+        HIDGamepad *device = [[HIDGamepad alloc] initWithIndex:15 mode:HIDGamepadModeDualSense rumbleHandler:nil];
         if (![device createDevice]) {
             [observer terminate];
             [observer waitUntilExit];

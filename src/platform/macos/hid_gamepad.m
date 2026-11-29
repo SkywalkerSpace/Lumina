@@ -1,6 +1,6 @@
 /**
  * @file src/platform/macos/hid_gamepad.m
- * @brief USB DualSense-compatible virtual gamepad via IOHIDUserDevice.
+ * @brief Generic and DualSense-compatible virtual gamepads via IOHIDUserDevice.
  * @details Requires com.apple.developer.hid.virtual.device in the executable's
  *          effective signing entitlements. No system security settings are changed.
  */
@@ -21,11 +21,15 @@ typedef void (*HIDRegisterReportCallback)(IOHIDUserDeviceRef device,
 typedef struct {
     NSMutableData *inputReport;  // retained until the device cancel handler runs
     HIDGamepadRumbleHandler rumbleHandler;
+    HIDGamepadMode mode;
 } HIDGamepadCallbackContext;
 
 static IOReturn getReportCallback(void *refcon, int type, uint32_t reportID,
                                   uint8_t *report, CFIndex length) {
     HIDGamepadCallbackContext *context = (HIDGamepadCallbackContext *)refcon;
+    if (context->mode == HIDGamepadModeNX2Apple && (type != kIOHIDReportTypeInput || reportID != 1)) {
+        return kIOReturnUnsupported;
+    }
     IOReturn result = kIOReturnSuccess;
     CFIndex responseLength = length;
     if (!report || length < 0) {
@@ -90,7 +94,23 @@ static IOReturn setReportCallback(void *refcon, int type, uint32_t reportID,
     return kIOReturnSuccess;
 }
 
-static NSDictionary *deviceProperties(int index) {
+static NSDictionary *deviceProperties(int index, HIDGamepadMode mode) {
+    if (mode == HIDGamepadModeNX2Apple) {
+        return @{
+            @kIOHIDVendorIDKey: @(NX2APPLE_HID_VID),
+            @kIOHIDProductIDKey: @(NX2APPLE_HID_PID),
+            @kIOHIDVersionNumberKey: @(0x0100),
+            @kIOHIDManufacturerKey: @"Lumina",
+            @kIOHIDProductKey: @NX2APPLE_HID_NAME,
+            @kIOHIDSerialNumberKey: [NSString stringWithFormat:@"Lumina-HID-%d", index + 1],
+            @kIOHIDTransportKey: @"Virtual",
+            @kIOHIDPrimaryUsagePageKey: @(0x01),
+            @kIOHIDPrimaryUsageKey: @(0x05),
+            @kIOHIDLocationIDKey: @(0x4c550000 + index),
+            @kIOHIDReportDescriptorKey: [NSData dataWithBytes:kNX2AppleReportDescriptor
+                                                       length:sizeof(kNX2AppleReportDescriptor)],
+        };
+    }
     return @{
         @kIOHIDVendorIDKey:       @(0x054c),
         @kIOHIDProductIDKey:      @(0x0ce6),
@@ -109,28 +129,27 @@ static NSDictionary *deviceProperties(int index) {
     };
 }
 
-@implementation HIDGamepad
+@implementation HIDGamepad {
+    HIDGamepadMode _mode;
+}
 
-+ (BOOL)isAvailable {
++ (BOOL)isAvailableForMode:(HIDGamepadMode)mode {
     // Probe the same identity/descriptor as the real device, without publishing
     // a short-lived controller to applications or racing driver setup requests.
     IOHIDUserDeviceRef device = IOHIDUserDeviceCreateWithProperties(
-        kCFAllocatorDefault, (__bridge CFDictionaryRef)deviceProperties(0),
+        kCFAllocatorDefault, (__bridge CFDictionaryRef)deviceProperties(0, mode),
         IOHIDUserDeviceOptionsCreateOnActivate);
     if (!device) return NO;
     CFRelease(device);
     return YES;
 }
 
-- (instancetype)initWithIndex:(int)index {
-    return [self initWithIndex:index rumbleHandler:nil];
-}
-
-- (instancetype)initWithIndex:(int)index rumbleHandler:(HIDGamepadRumbleHandler)handler {
+- (instancetype)initWithIndex:(int)index mode:(HIDGamepadMode)mode rumbleHandler:(HIDGamepadRumbleHandler)handler {
     self = [super init];
     if (self) {
         _gamepadIndex = index;
-        self.rumbleHandler = handler;
+        _mode = mode;
+        if (mode == HIDGamepadModeDualSense) self.rumbleHandler = handler;
     }
     return self;
 }
@@ -144,12 +163,14 @@ static NSDictionary *deviceProperties(int index) {
     @synchronized (self) {
         if (_hidDevice) return YES;
 
-        // Defer publication until the get/set-report handlers are installed.
+        const BOOL dualSense = _mode == HIDGamepadModeDualSense;
+        NSString *labelMode = dualSense ? @"DualSense-compatible HID" : @"NX2Apple HID";
+        // Defer publication until the report handlers are installed.
         _hidDevice = IOHIDUserDeviceCreateWithProperties(
-            kCFAllocatorDefault, (__bridge CFDictionaryRef)deviceProperties(_gamepadIndex),
+            kCFAllocatorDefault, (__bridge CFDictionaryRef)deviceProperties(_gamepadIndex, _mode),
             IOHIDUserDeviceOptionsCreateOnActivate);
         if (!_hidDevice) {
-            NSLog(@"[HIDGamepad] Cannot create DualSense %d; check virtual HID signing entitlement", _gamepadIndex);
+            NSLog(@"[HIDGamepad] Cannot create %@ %d; check virtual HID signing entitlement", labelMode, _gamepadIndex);
             return NO;
         }
 
@@ -157,17 +178,22 @@ static NSDictionary *deviceProperties(int index) {
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
         _hidQueue = dispatch_queue_create([label UTF8String], attr);
-        HIDGamepadReport neutral = dualSenseReport(0, 0, 0, 0, 0, 0, 0);
-        _sequence = 0;
-        _timestamp = 1000;
-        dualSenseSetTimestamp(&neutral, _timestamp);
-        _inputReport = [[NSMutableData alloc] initWithBytes:&neutral length:sizeof(neutral)];
+        if (dualSense) {
+            HIDGamepadReport neutral = dualSenseReport(0, 0, 0, 0, 0, 0, 0);
+            _sequence = 0;
+            _timestamp = 1000;
+            dualSenseSetTimestamp(&neutral, _timestamp);
+            _inputReport = [[NSMutableData alloc] initWithBytes:&neutral length:sizeof(neutral)];
+        } else {
+            NX2AppleHIDReport neutral = nx2AppleReport(0, 0, 0, 0, 0, 0, 0);
+            _inputReport = [[NSMutableData alloc] initWithBytes:&neutral length:sizeof(neutral)];
+        }
 
         HIDRegisterReportCallback registerGet = (HIDRegisterReportCallback)
             dlsym(RTLD_DEFAULT, "IOHIDUserDeviceRegisterGetReportCallback");
         HIDRegisterReportCallback registerSet = (HIDRegisterReportCallback)
             dlsym(RTLD_DEFAULT, "IOHIDUserDeviceRegisterSetReportCallback");
-        if (!registerGet || !registerSet) {
+        if (!registerGet || (dualSense && !registerSet)) {
             NSLog(@"[HIDGamepad] Legacy report callback API is unavailable");
             CFRelease(_hidDevice);
             _hidDevice = NULL;
@@ -180,6 +206,7 @@ static NSDictionary *deviceProperties(int index) {
 
         HIDGamepadCallbackContext *context = calloc(1, sizeof(*context));
         context->inputReport = [_inputReport retain];
+        context->mode = _mode;
         context->rumbleHandler = self.rumbleHandler ? Block_copy(self.rumbleHandler) : nil;
         // Match x360w's setup order: queue, cancel handler, report callbacks,
         // then activate the virtual HID device.
@@ -192,19 +219,19 @@ static NSDictionary *deviceProperties(int index) {
             CFRelease(device);
         });
         registerGet(_hidDevice, getReportCallback, context);
-        registerSet(_hidDevice, setReportCallback, context);
+        if (dualSense) registerSet(_hidDevice, setReportCallback, context);
         IOHIDUserDeviceActivate(_hidDevice);
         _isConnected = YES;
 
         IOReturn result = IOHIDUserDeviceHandleReportWithTimeStamp(
-            _hidDevice, mach_absolute_time(), (const uint8_t *)&neutral, sizeof(neutral));
+            _hidDevice, mach_absolute_time(), _inputReport.bytes, _inputReport.length);
         if (result != kIOReturnSuccess) {
-            NSLog(@"[HIDGamepad] Initial DualSense report failed for %d (0x%x)", _gamepadIndex, result);
+            NSLog(@"[HIDGamepad] Initial %@ report failed for %d (0x%x)", labelMode, _gamepadIndex, result);
             [self disconnect];
             return NO;
         }
         // HID publication alone is not proof that GameController has attached.
-        NSLog(@"[HIDGamepad] DualSense-compatible HID device %d published", _gamepadIndex);
+        NSLog(@"[HIDGamepad] %@ device %d published", labelMode, _gamepadIndex);
         return YES;
     }
 }
@@ -218,6 +245,18 @@ static NSDictionary *deviceProperties(int index) {
        rightTrigger:(uint8_t)rt {
     @synchronized (self) {
         if (!_isConnected || !_hidDevice) return;
+        if (_mode == HIDGamepadModeNX2Apple) {
+            NX2AppleHIDReport report = nx2AppleReport(buttons, lsX, lsY, rsX, rsY, lt, rt);
+            @synchronized (_inputReport) {
+                memcpy(_inputReport.mutableBytes, &report, sizeof(report));
+            }
+            IOReturn result = IOHIDUserDeviceHandleReportWithTimeStamp(
+                _hidDevice, mach_absolute_time(), (const uint8_t *)&report, sizeof(report));
+            if (result != kIOReturnSuccess) {
+                NSLog(@"[HIDGamepad] Report failed for gamepad %d (0x%x)", _gamepadIndex, result);
+            }
+            return;
+        }
         HIDGamepadReport report = dualSenseReport(buttons, lsX, lsY, rsX, rsY, lt, rt);
         report.sequence = ++_sequence;
         _timestamp += 1000;  // Same monotonically increasing tick as x360w.

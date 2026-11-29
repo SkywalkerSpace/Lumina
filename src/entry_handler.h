@@ -57,8 +57,8 @@ namespace args {
 #ifdef __APPLE__
   /** Print controllers currently visible through Apple's GameController API. */
   int gamecontroller_list();
-  /** Create a virtual DualSense and send changing input reports at 100 ms intervals. */
-  int gamecontroller_probe();
+  /** Exercise a virtual controller through IOHID (default) or GameController (DualSense). */
+  int gamecontroller_probe(int argc, char **argv);
 #endif
 
 #ifdef _WIN32

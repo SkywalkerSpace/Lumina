@@ -37,7 +37,7 @@ Upstream Sunshine has significant issues on macOS:
 | **Build on macOS** | Fails with C++ toolchain errors on modern Xcode/CLT | Builds cleanly with automated dependency management |
 | **System audio** | No capture — requires BlackHole virtual audio device | Native ScreenCaptureKit audio — zero-config, no extra software |
 | **Virtual displays** | Manual setup with BetterDisplay ($15 app) | Automatic — creates/destroys virtual displays on connect/disconnect |
-| **Gamepad support** | None on macOS | USB DualSense-compatible virtual HID gamepad (native GameController and HID clients) |
+| **Gamepad support** | None on macOS | Generic virtual HID by default; optional USB DualSense-compatible profile |
 | **H.264 encoding** | All-IDR bug on Apple Silicon (every frame is a keyframe) | Fixed — proper P-frame generation, 3x bandwidth reduction |
 | **Encoder performance** | Capture and encode on same thread | Parallel capture/encode pipeline |
 
@@ -51,7 +51,7 @@ Upstream Sunshine has significant issues on macOS:
 
 - **Hardware-accelerated encoding** — VideoToolbox H.264 and HEVC encoding with Apple Silicon hardware acceleration. H.264 at 1080p60 encodes in ~15ms on M4 (fits within the 16.67ms frame budget). HEVC available for higher quality at the cost of slightly higher latency (~18ms on M4).
 
-- **Virtual gamepad** — Publishes a USB DualSense-compatible controller for macOS GameController and direct HID clients. Supports buttons, D-pad, sticks and analog triggers; game-specific support still depends on the application's controller backend. Requires the restricted virtual HID entitlement (see [Gamepad Setup](#gamepad-setup-optional)).
+- **Virtual gamepad** — Defaults to generic HID for raw HID clients such as nxnative. A USB DualSense-compatible profile is available for macOS GameController clients. Both support buttons, D-pad, sticks and analog triggers and require the restricted virtual HID entitlement (see [Gamepad Setup](#gamepad-setup-optional)).
 
 - **Low latency** — Measured 1ms encode-to-network latency on local network with H.264 VideoToolbox on M4 Mac Mini.
 
@@ -340,7 +340,16 @@ macOS restricts the creation of virtual HID devices to prevent malicious softwar
    Only `lumina` needs the restricted HID entitlement, not `vd_helper`. These
    optional HID signatures still require the security configuration above.
 
-After connecting from Moonlight with a controller, Lumina publishes a USB DualSense-compatible HID device. Native controller clients should see a `GCDualSenseGamepad`; merely finding the device in IORegistry does not prove an application can receive its inputs. Use the independent-process recognition test below to verify native discovery and input delivery.
+After connecting from Moonlight with a controller, macOS Lumina defaults to **NX2Apple HID Mode** (`gamepad=auto` or `gamepad=hid`). This publishes `Lumina HID Gamepad` (`ffff:4c55`, a local virtual-only ID) with a standard Game Pad descriptor. It uses the [nxnative](https://github.com/seedds/nxnative/blob/HEAD/dm/host/pad_hid.h) raw HID layout: X/Y and Z/Rz for the sticks, Brake/Accelerator for analog LT/RT, and a hat for the D-pad. nxnative turns the analog triggers into digital ZL/ZR. Generic mode has no DualSense-specific features such as rumble. To use the original DualSense-compatible profile instead, launch Lumina with `gamepad=ds5`.
+
+### Probe and verify
+
+```bash
+lumina --gamecontroller-probe           # same as --gamecontroller-probe hid
+lumina --gamecontroller-probe dualsense # native GameController diagnostic
+```
+
+The HID probe creates a separate virtual controller and reads back button presses/releases, the D-pad, all four stick axes, and both trigger values through macOS IOHID. For the independent nxnative check, start a game first, run the HID probe from a terminal, and look in **the game engine's log** for `controller 'Lumina HID Gamepad' (HID) connected`. The probe sends a button press so the controller can join a player slot. The NX2Apple launcher's controller list is not the same as nxnative's in-game HID reader; launcher versions that filter virtual devices may not list it.
 
 ### Important Notes
 
@@ -484,7 +493,7 @@ Moonlight Client connects (e.g. 1920x1080@60Hz)
 | `src/platform/macos/sc_audio.h` / `.m` | ScreenCaptureKit system audio capture — creates minimal SCStream for audio, handles non-interleaved→interleaved conversion, uses TPCircularBuffer |
 | `src/platform/macos/virtual_display.h` / `.m` | Virtual display management — spawns vd_helper subprocess, manages lifecycle (create/destroy/get_id) |
 | `src/platform/macos/vd_helper.m` | Standalone subprocess for CGVirtualDisplay — uses private API to create display, SkyLight functions to activate and position it |
-| `src/platform/macos/hid_gamepad.h` / `.m`, `dualsense_gamepad.h` | USB DualSense-compatible virtual HID device, report encoding and driver setup callbacks |
+| `src/platform/macos/hid_gamepad.h` / `.m`, `nx2apple_gamepad.h`, `dualsense_gamepad.h` | Virtual HID device lifecycle, generic and DualSense-compatible reports, and DualSense driver callbacks |
 | `src/platform/macos/get_display_origin.m` | Helper utility to query a display's screen coordinates — used by app launch scripts to position windows on the virtual display |
 
 #### Modified Files (14)
@@ -559,24 +568,21 @@ Lumina removes this option for H.264. HEVC is unaffected and retains `max_ref_fr
 
 ### Virtual HID Gamepad
 
-Lumina uses `IOHIDUserDeviceCreateWithProperties()` to publish a USB
-DualSense-compatible device, following MacOSReconfigureController commit
+Lumina uses `IOHIDUserDeviceCreateWithProperties()` for both profiles. The
+optional USB DualSense-compatible profile follows MacOSReconfigureController commit
 `98fa996859030065582003b27d7cb0156b22a534`:
 
-- **VID/PID:** `0x054c`/`0x0ce6`; manufacturer `Lumina`, unique `LUMINA-DS-<slot>` serials.
+- **VID/PID:** `0x054c`/`0x0ce6`; DualSense-compatible identity with unique `X360W-D<slot>` serials.
 - **Usage:** Generic Desktop (0x01) / Game Pad (0x05), with the complete 273-byte DualSense USB descriptor.
 - **Input:** Report ID `0x01`, 64 bytes including ID; unsigned 8-bit sticks centered at 128, two analog triggers, hat and PlayStation button ordering. Sunshine's Y-up axes are converted to HID Y-down. Xbox-semantic A/B/X/Y map to Cross/Circle/Square/Triangle.
-- **Driver setup:** GET_REPORT returns the current input state or declared feature reports, including non-degenerate calibration and a distinct locally administered address per controller slot. SET_REPORT acknowledges setup/output writes without applying effects.
+- **Driver setup:** GET_REPORT returns the current input state or declared feature reports, including calibration. SET_REPORT acknowledges setup/output writes and forwards the two rumble motor strengths to Moonlight.
 - **Lifecycle:** Install callbacks before publishing, send a neutral report, serialize updates and release the device only after cancellation completes. If HID creation fails, keyboard/mouse emulation remains available.
 
-The old generic joystick deliberately avoided native controller matching. Simply
-changing its VID/PID would leave Apple's DualSense driver reading the wrong
-wire layout. The new descriptor, report encoding and setup replies are kept in
-sync so both native GameController clients and direct HID clients can use the
-device. Motion, touch contacts, rumble, LEDs, audio and adaptive triggers are
-**not** emulated; the touchpad click button is supported. No Bluetooth report
-protocol is implemented. Compatibility with each game's SDL/Steam/browser
-backend must still be tested separately.
+The generic profile uses a different VID/PID, descriptor, and report layout; it does
+not identify itself as a DualSense. The DualSense profile does not emulate motion,
+touch contacts, LEDs, audio, adaptive triggers or Bluetooth reports; the touchpad
+click button is supported. Compatibility with each game's controller backend
+must still be tested separately.
 
 #### Standalone gamepad tests
 

@@ -12,6 +12,10 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/platform/macos" "$root/tests/unit/test_macos_dualsense.c" \
     -o "$build_dir/protocol-tests"
 "$build_dir/protocol-tests"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/platform/macos" "$root/tests/unit/test_macos_nx2apple_hid.c" \
+    -o "$build_dir/nx2apple-hid-tests"
+"$build_dir/nx2apple-hid-tests"
 # input.mm imports this header as Objective-C++; verify both language modes.
 printf '#import "hid_gamepad.h"\n' | clang++ -x objective-c++ -std=c++17 \
     -fblocks -Wall -Wextra -Werror -fsyntax-only -I "$root/src/platform/macos" -

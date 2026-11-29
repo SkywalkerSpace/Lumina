@@ -59,6 +59,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/gamepad.m"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/hid_gamepad.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/dualsense_gamepad.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/nx2apple_gamepad.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/hid_gamepad.m"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/gamecontroller_probe.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.h"
